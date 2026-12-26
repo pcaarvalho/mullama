@@ -6,6 +6,7 @@ mod tools;
 #[cfg(feature = "multimodal")]
 mod vision;
 
+pub(super) use streaming::send_stream_error;
 pub(crate) use text::KvReuse;
 
 use super::super::protocol::{ResponseFormat, Tool, ToolChoice};

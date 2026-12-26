@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
+use crate::daemon::server::generation::send_stream_error;
 use crate::memory_monitor::{MemoryMonitor, MemoryPressure};
 use crate::sys;
 use crate::token::TokenId;
@@ -24,17 +25,15 @@ fn common_prefix_len(a: &[TokenId], b: &[TokenId]) -> usize {
 }
 
 /// Best-effort error reply on a fresh task that never got into a slot.
-/// Buffered tasks get the error on their oneshot; streaming tasks see the
-/// sender drop, which the consumer sees as an empty stream — matches the
-/// streaming-contract "channel close = stream end".
+/// Buffered tasks get the error on their oneshot; streaming tasks get it as
+/// the last item of the stream.
 fn reply_err(reply: ReplyMode, err: MullamaError) {
     match reply {
         ReplyMode::Buffered { tx } => {
             let _ = tx.send(Err(err));
         }
         ReplyMode::Streaming { tx, .. } => {
-            drop(tx);
-            let _ = err;
+            send_stream_error(&tx, &err);
         }
     }
 }

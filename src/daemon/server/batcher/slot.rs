@@ -12,6 +12,7 @@ use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::daemon::protocol::{StreamChunk, StreamItem};
+use crate::daemon::server::generation::send_stream_error;
 use crate::sampling::SamplerChain;
 use crate::token::TokenId;
 use crate::MullamaError;
@@ -134,8 +135,13 @@ impl Slot {
         };
         if prompt_len == 0 {
             // Refuse zero-prompt; safer to fail fast than feed an empty batch.
-            if let ReplySink::Buffered(Some(tx)) = reply {
-                let _ = tx.send(Err(MullamaError::GenerationError("prompt is empty".into())));
+            let err = MullamaError::GenerationError("prompt is empty".into());
+            match reply {
+                ReplySink::Buffered(Some(tx)) => {
+                    let _ = tx.send(Err(err));
+                }
+                ReplySink::Streaming { tx, .. } => send_stream_error(&tx, &err),
+                ReplySink::Buffered(None) => {}
             }
             return Ok(());
         }
@@ -216,10 +222,16 @@ impl Slot {
                 // Now we cancel the slot instead: the slow consumer can't
                 // keep up with the scheduler, so terminating here is
                 // better than silently truncating the assistant message.
-                // The client sees an early-EOF SSE stream — observable.
+                // The client gets an error after the chunks it still has to read.
                 tracing::warn!(
                     request_id = %request_id,
                     "streaming consumer back-pressured; cancelling slot to avoid silent token loss"
+                );
+                send_stream_error(
+                    tx,
+                    &MullamaError::GenerationError(
+                        "the client reads the stream too slowly; the reply is incomplete".into(),
+                    ),
                 );
                 if let Some(flag) = task.cancel.as_ref() {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -310,10 +322,7 @@ impl Slot {
                     let _ = tx.send(Err(err));
                 }
                 ReplySink::Streaming { tx, .. } => {
-                    drop(tx);
-                    // Best-effort: error surfaces as the channel closing
-                    // early; consumer sees an empty stream.
-                    let _ = err;
+                    send_stream_error(&tx, &err);
                 }
                 ReplySink::Buffered(None) => {}
             }

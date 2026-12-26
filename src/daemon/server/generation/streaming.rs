@@ -25,7 +25,10 @@ pub(super) struct StreamingSetup {
 
 /// Ends a stream with an error. The channel can be full when the client reads
 /// slowly, so waiting for room happens outside the generation.
-fn send_stream_error(tx: &mpsc::Sender<StreamItem>, err: &MullamaError) {
+pub(in crate::daemon::server) fn send_stream_error(
+    tx: &mpsc::Sender<StreamItem>,
+    err: &MullamaError,
+) {
     let tx = tx.clone();
     let message = err.to_string();
     tokio::spawn(async move {

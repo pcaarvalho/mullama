@@ -74,9 +74,10 @@ pub struct BatchRestore {
 ///
 /// `Buffered`: collect the whole response, ship a single
 /// [`BatchOutcome`] when the slot finalizes.
-/// `Streaming`: emit one [`StreamChunk`] per sampled token as it lands,
+/// `Streaming`: emit one [`StreamItem`] per sampled token as it lands,
 /// then close the channel — matches the legacy `generate_text_streaming`
-/// shape so the SSE wrapper can be reused unchanged.
+/// shape so the SSE wrapper can be reused unchanged. A failure is sent as the
+/// last item.
 pub enum ReplyMode {
     Buffered {
         tx: oneshot::Sender<Result<BatchOutcome, MullamaError>>,
@@ -127,11 +128,10 @@ impl BatcherHandle {
         })?
     }
 
-    /// Streaming submit: scheduler emits one [`StreamChunk`] per sampled
+    /// Streaming submit: scheduler emits one [`StreamItem`] per sampled
     /// token over the returned receiver. The channel is closed when the
-    /// slot terminates (EOG / max_tokens / stop). Errors land as the
-    /// channel closing early — caller should treat an empty stream as a
-    /// scheduler-side failure.
+    /// slot terminates (EOG / max_tokens / stop). A failure is sent as the
+    /// last item before the channel closes.
     pub async fn submit_streaming(
         &self,
         task: BatchTask,
