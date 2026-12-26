@@ -1,0 +1,65 @@
+name: Verify 112 split (fork only)
+
+on:
+  push:
+    branches: [verify/112-split]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: main, back: 3 }
+          - { name: first, back: 2 }
+          - { name: second, back: 1 }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 5
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libssl-dev \
+            libasound2-dev libpulse-dev libflac-dev libvorbis-dev libopus-dev \
+            libpng-dev libjpeg-dev libtiff-dev libwebp-dev \
+            ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libclang-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - name: Select the version
+        run: |
+          git checkout HEAD~${{ matrix.back }} -- src
+          git log -1 --format='%h %s' HEAD~${{ matrix.back }}
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Slow reader
+        if: always()
+        run: |
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          sudo sysctl -w net.ipv4.tcp_wmem="4096 4096 4096" net.ipv4.tcp_rmem="4096 4096 4096"
+          cargo test --features daemon --test slow_reader_verify -- --nocapture > slow.log 2>&1 || tail -40 slow.log
+          sudo sysctl -w net.ipv4.tcp_wmem="4096 16384 4194304" net.ipv4.tcp_rmem="4096 131072 6291456"
+          grep -aE -A3 "^RESULT|back-pressured|test result" slow.log | cut -c1-300
+      - name: Tests with a model
+        if: always() && matrix.name != 'main'
+        run: |
+          rm tests/slow_reader_verify.rs
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          cargo test --features daemon --tests -- --test-threads=1 > srv.log 2>&1 || { grep -E "FAILED|panicked|error" srv.log; tail -40 srv.log; exit 1; }
+          grep -E "Running|test result|Skipping" srv.log
+      - name: Clippy as in CI
+        if: always() && matrix.name != 'main'
+        run: cargo clippy --features full -- -D warnings
