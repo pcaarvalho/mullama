@@ -1,0 +1,85 @@
+name: Verify 112 first part (fork only)
+
+on:
+  push:
+    branches: [verify/112-first]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: first a, back: 2 }
+          - { name: first b, back: 2 }
+          - { name: second, back: 1 }
+    name: slow ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 5
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libclang-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build
+        run: |
+          git checkout HEAD~${{ matrix.back }} -- src
+          cargo test --features daemon --test slow_reader_verify --no-run
+      - name: Slow reader in its own network namespace
+        run: |
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          sudo ip netns add slow
+          sudo ip netns exec slow ip link set lo up
+          sudo ip netns exec slow sysctl -w net.ipv4.tcp_wmem="4096 4096 4096" net.ipv4.tcp_rmem="4096 4096 4096"
+          code=0
+          timeout 1500 sudo -E ip netns exec slow sudo -E -u "$USER" env "PATH=$PATH" cargo test --offline --features daemon --test slow_reader_verify -- --nocapture > slow.log 2>&1 || code=$?
+          echo "exit $code"
+          grep -aE -A3 "^RESULT|back-pressured|test result" slow.log | cut -c1-300
+          tail -5 slow.log | cut -c1-300
+          exit $code
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 5
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libssl-dev \
+            libasound2-dev libpulse-dev libflac-dev libvorbis-dev libopus-dev \
+            libpng-dev libjpeg-dev libtiff-dev libwebp-dev \
+            ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libclang-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - name: Format of the first part
+        run: |
+          git checkout -q HEAD~2
+          cargo fmt --all -- --check
+      - name: Tests with a model
+        if: always()
+        run: |
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          cargo test --features daemon --tests -- --test-threads=1 > srv.log 2>&1 || { grep -E "FAILED|panicked|error" srv.log; tail -40 srv.log; exit 1; }
+          grep -E "Running|test result|Skipping" srv.log
+      - name: Clippy as in CI
+        if: always()
+        run: cargo clippy --features full -- -D warnings
