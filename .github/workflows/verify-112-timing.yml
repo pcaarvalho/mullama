@@ -1,0 +1,54 @@
+name: Verify 112 timing (fork only)
+
+on:
+  push:
+    branches: [verify/112-timing]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [main, first, second]
+        n: [1, 2, 3]
+    name: ${{ matrix.version }} ${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 5
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdb build-essential cmake pkg-config libclang-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build
+        run: |
+          case ${{ matrix.version }} in main) back=3 ;; first) back=2 ;; second) back=1 ;; esac
+          git checkout HEAD~$back -- src
+          cargo test --features daemon --test slow_reader_verify --no-run
+      - name: Slow reader in its own network namespace
+        run: |
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          sudo ip netns add slow
+          sudo ip netns exec slow ip link set lo up
+          sudo ip netns exec slow sysctl -w net.ipv4.tcp_wmem="4096 4096 4096" net.ipv4.tcp_rmem="4096 4096 4096"
+          code=0
+          timeout 1200 sudo -E ip netns exec slow sudo -E -u "$USER" env "PATH=$PATH" cargo test --offline --features daemon --test slow_reader_verify -- --nocapture > slow.log 2>&1 || code=$?
+          echo "exit $code"
+          if [ $code = 124 ]; then
+            sudo gdb -p "$(pgrep -nx mullama)" -batch -ex "thread apply all bt 12" 2>/dev/null | grep -E "^Thread|^#" | cut -c1-160 | head -150
+          fi
+          grep -aE -A3 "^RESULT|back-pressured|test result" slow.log | cut -c1-300
+          tail -5 slow.log | cut -c1-300
+          exit $code
+
