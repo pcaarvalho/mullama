@@ -1,0 +1,49 @@
+name: Verify mid-stream errors (fork only)
+
+on:
+  push:
+    branches: [verify/112-mid-stream]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libclang-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: |
+          cargo fmt --all
+          git diff --exit-code
+      - name: Unit tests
+        if: always()
+        run: |
+          git checkout -q .
+          cargo test --features daemon --lib "daemon::"
+      - name: Server tests with a model
+        if: always()
+        run: |
+          export MULLAMA_TEST_MODEL=$PWD/$(scripts/fetch-test-model.sh)
+          cargo test --features daemon --tests -- --test-threads=1 > srv.log 2>&1 || { grep -E "FAILED|panicked|error" srv.log; tail -40 srv.log; exit 1; }
+          grep -E "Running|test result|Skipping" srv.log
+      - name: Clippy
+        if: always()
+        run: cargo clippy --features full -- -D warnings
+      - name: Multimodal build
+        if: always()
+        run: cargo check --features daemon,multimodal --lib
